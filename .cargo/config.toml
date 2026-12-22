@@ -1,0 +1,4 @@
+[env]
+# The zstd sources bring their own small C headers for WebAssembly. Without this, clang on
+# Linux would mix in those of the host system.
+CFLAGS_wasm32_wasip1 = "-nostdlibinc"

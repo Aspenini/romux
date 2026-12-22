@@ -83,7 +83,7 @@ pub struct ArchivePlan {
     pub plan: TransformPlan,
     format: ArchiveFormat,
     // Kept alive for the decrypted views held by `titles`.
-    _packages: Vec<OpenedPackage>,
+    packages: Vec<OpenedPackage>,
     titles: Vec<NativeTitle>,
     /// Set when packing an already-decrypted dump folder.
     dump: Option<Dump>,
@@ -166,7 +166,7 @@ impl ArchiveBuilder {
             plan.warnings.push("CNMT declares Switch 2 content; Switch 2 association rules are not verified".into());
         }
         let level = self.level.or(Some(3)).filter(|&l| l > 0);
-        Ok(ArchivePlan { plan, format: self.format, _packages: packages, titles, dump: None, ctx: self.ctx, level })
+        Ok(ArchivePlan { plan, format: self.format, packages, titles, dump: None, ctx: self.ctx, level })
     }
 
     fn plan_dump(self) -> Result<ArchivePlan> {
@@ -207,7 +207,7 @@ impl ArchiveBuilder {
         plan.restrictions
             .push("package roles, title IDs and versions come from the folder layout and main.npdm, not from signed metadata".into());
         let level = self.level.or(Some(3)).filter(|&l| l > 0);
-        Ok(ArchivePlan { plan, format: self.format, _packages: Vec::new(), titles: Vec::new(), dump: Some(d), ctx: self.ctx, level })
+        Ok(ArchivePlan { plan, format: self.format, packages: Vec::new(), titles: Vec::new(), dump: Some(d), ctx: self.ctx, level })
     }
 }
 
@@ -508,6 +508,12 @@ impl ArchivePlan {
             // Each dump file is checked against its scanned size and timestamp when opened.
             d.check_output(&output)?;
         }
+        // The archive will not contain the original encrypted NCAs, so this is the last chance
+        // to notice that one of them is damaged.
+        let mut damaged = Vec::new();
+        for p in &self.packages {
+            damaged.extend(crate::switch::bundle::check_content_ids(&p.files, job)?);
+        }
         let mut out = AtomicFile::create(&output, &job.io, &inputs)?;
         let mut rep = OperationReport::new(
             self.plan.operation,
@@ -546,12 +552,13 @@ impl ArchivePlan {
                 let _ = stats.size;
             }
         }
-        // Structural read-back of the staged file before it is published.
+        // Read the staged file back, checking every content hash, before it is published.
+        out.flush_for_verify()?;
         let staged: SharedSource = Arc::new(FileSource::open(out.temp_path())?);
         let ctx = OpenContext::default();
         let verification = match self.format {
-            ArchiveFormat::Nx => crate::PackageReader::verify(&nx::NxReader::open(staged, &ctx)?, VerifyLevel::Structure, job)?,
-            ArchiveFormat::Nup => crate::PackageReader::verify(&nup::NupReader::open(staged, &ctx)?, VerifyLevel::Structure, job)?,
+            ArchiveFormat::Nx => crate::PackageReader::verify(&nx::NxReader::open(staged, &ctx)?, VerifyLevel::Content, job)?,
+            ArchiveFormat::Nup => crate::PackageReader::verify(&nup::NupReader::open(staged, &ctx)?, VerifyLevel::Content, job)?,
         };
         if !verification.no_failures() {
             let failed: Vec<String> =
@@ -565,6 +572,7 @@ impl ArchivePlan {
         rep.outputs.push(OutputRecord::from_path(&path, Some(self.format.format_id()), &self.plan.guarantees)?);
         rep.verification = Some(verification);
         rep.warnings = self.plan.warnings.clone();
+        rep.warnings.extend(damaged);
         let _ = CheckLevel::Structure;
         Ok(rep)
     }

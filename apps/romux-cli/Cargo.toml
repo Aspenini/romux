@@ -7,7 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-homepage.workspace = true
 keywords = ["rom", "emulation", "cli", "nintendo", "playstation"]
 categories = ["command-line-utilities", "emulators"]
 readme = "../../README.md"
@@ -24,9 +23,12 @@ all-formats = ["romux/all-formats"]
 [dependencies]
 romux = { workspace = true, features = ["json"] }
 clap.workspace = true
-ctrlc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+# The web version (wasm32-wasip1) has no signals; its worker is terminated instead.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ctrlc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

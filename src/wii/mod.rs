@@ -307,15 +307,21 @@ impl Backend for WiiBackend {
                         };
                         f.flush_for_verify()?;
                         let back = rvz::WiaSource::open(Arc::new(FileSource::open(f.temp_path())?))?;
-                        let a = crate::crypto::hash_range(input.as_ref(), 0, input.len()?, crate::crypto::HashAlg::Sha1, None)?;
-                        let b = crate::crypto::hash_range(&back, 0, back.len()?, crate::crypto::HashAlg::Sha1, None)?;
-                        if a != b {
-                            return Err(Error::new(ErrorCode::VerificationFailed, "RVZ does not restore the input"));
-                        }
+                        let a = crate::copy::require_equal_hashed(input.as_ref(), &back, "RVZ", crate::crypto::HashAlg::Sha1, job)?;
                         rep.metadata.insert("sha1".into(), crate::hex(&a).into());
                     }
                     WII_WBFS => {
                         let (blocks, used) = wbfs::write(src.as_ref(), &mut f, job)?;
+                        f.flush_for_verify()?;
+                        // The restored view is padded with zeros to a layer size, or shorter when
+                        // the source ends in a layer of zeros.
+                        let back: SharedSource = Arc::new(wbfs::WbfsDisc::open(Arc::new(FileSource::open(f.temp_path())?), 0)?);
+                        let len = src.len()?;
+                        let same = len.min(back.len()?);
+                        let (a, b) = (SubSource::new(src.clone(), 0, same)?, SubSource::new(back, 0, same)?);
+                        crate::copy::require_equal(&a, &b, "WBFS", job)?;
+                        let rest = SubSource::new(src.clone(), same, len - same)?;
+                        crate::copy::require_equal(&rest, &crate::ZeroSource(len - same), "WBFS second layer", job)?;
                         rep.metadata.insert("blocks".into(), blocks.into());
                         rep.metadata.insert("stored_blocks".into(), used.into());
                     }
@@ -721,7 +727,7 @@ impl PackageReader for U8Reader {
 /// Plan building a U8 archive from a directory.
 pub fn plan_repack_u8(dir: &Path, output: &Path, policy: &IoPolicy) -> Result<Box<dyn PlannedOperation>> {
     crate::check_output_target(output, policy, &[])?;
-    let files = romux_disc_free_collect(dir)?;
+    let files = crate::copy::collect_dir(dir, &crate::ResourceLimits::default())?;
     let mut plan = TransformPlan::new(Operation::Repack);
     for (_, p) in &files {
         plan.inputs.push(PlanInput::capture(p, "file", WII_U8)?);
@@ -741,37 +747,19 @@ pub fn plan_repack_u8(dir: &Path, output: &Path, policy: &IoPolicy) -> Result<Bo
             for (rel, p) in &files {
                 b.add_file(rel, Arc::new(FileSource::open(p)?))?;
             }
-            let mut f = AtomicFile::create(&plan.outputs[0].path, &job.io, &[])?;
+            let mut f = AtomicFile::create(&plan.outputs[0].path, &job.io, &plan.input_paths())?;
             b.write(&mut f, job)?;
+            f.flush_for_verify()?;
+            let staged: SharedSource = Arc::new(FileSource::open(f.temp_path())?);
+            let back = WiiBackend.open(WII_U8, staged, &OpenContext { limits: job.limits, ..Default::default() })?;
+            crate::copy::require_same_tree(back.as_ref(), &files, job)?;
+            drop(back);
             let out = f.finish()?;
             let mut rep = OperationReport::new(Operation::Repack, plan.input_paths());
             rep.outputs.push(OutputRecord::from_path(&out, Some(WII_U8), &plan.guarantees)?);
             Ok(rep)
         }),
     ))
-}
-
-fn romux_disc_free_collect(dir: &Path) -> Result<Vec<(String, std::path::PathBuf)>> {
-    let mut out = Vec::new();
-    let mut stack = vec![(dir.to_path_buf(), String::new())];
-    while let Some((d, rel)) = stack.pop() {
-        let mut items: Vec<_> = std::fs::read_dir(&d)?.collect::<std::io::Result<Vec<_>>>()?;
-        items.sort_by_key(|e| e.file_name());
-        for e in items {
-            let ft = e.file_type()?;
-            let name = e.file_name().to_string_lossy().into_owned();
-            let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-            if ft.is_symlink() {
-                return Err(Error::unsafe_path(format!("symlink {r} is not followed")));
-            } else if ft.is_dir() {
-                stack.push((e.path(), r));
-            } else {
-                out.push((r, e.path()));
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -863,6 +851,7 @@ mod tests {
 #[doc(hidden)]
 pub mod testkit {
     pub use crate::wii::disc::testkit::*;
+    pub use crate::wii::rvz::testkit::wii_disc;
     pub use crate::wii::rvz::write_rvz_gc;
     pub use crate::wii::u8arc::U8Builder;
 }

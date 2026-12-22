@@ -109,6 +109,33 @@ pub struct MemberPlan {
     pub size: Option<u64>,
 }
 
+/// Compare every NCA/NCZ with the content ID it is named after (the first half of the SHA-256
+/// of the NCA). Returns one warning per member that cannot be vouched for.
+///
+/// A mismatch is not an error: rebuilt or modified titles legitimately fail it. But damage
+/// carried from the input into the output must never go unmentioned, least of all when the
+/// originals may be deleted afterwards.
+pub(crate) fn check_content_ids<'a>(files: impl IntoIterator<Item = &'a ContentFile>, job: &JobContext) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    for f in files {
+        if !matches!(f.kind, FileKind::Nca | FileKind::MetaNca | FileKind::Ncz) {
+            continue;
+        }
+        let Some(id) = content_id_of(&f.name) else {
+            warnings.push(format!("{}: the name is not a content ID, so the source data could not be checked", f.name));
+            continue;
+        };
+        let nca: SharedSource = if f.kind == FileKind::Ncz { Arc::new(NczSource::open(f.source.clone())?) } else { f.source.clone() };
+        let len = nca.len()?;
+        let mut p = crate::ByteProgress::new(job, crate::Phase::Validating, Some(len));
+        let h = hex(&crate::crypto::hash_range(nca.as_ref(), 0, len, crate::crypto::HashAlg::Sha256, Some(&mut p))?);
+        if !h.starts_with(&id) {
+            warnings.push(format!("{}: content does not match its content ID; the source is damaged or modified", f.name));
+        }
+    }
+    Ok(warnings)
+}
+
 /// A validated selection of members ready to be written.
 pub struct Repack {
     pub selection: Vec<ContentFile>,
@@ -146,18 +173,19 @@ impl Repack {
         }
         let mut payload_preserved = true;
         let mut dropped = Vec::new();
-        let mut seen: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+        let mut seen: std::collections::BTreeMap<String, SharedSource> = std::collections::BTreeMap::new();
         let mut kept = Vec::new();
         for f in selection {
             let size = f.source.len()?;
             if let Some(prev) = seen.get(&f.name) {
-                if *prev == size {
-                    warnings.push(format!("{} appears in more than one input; identical size, keeping one copy", f.name));
+                if crate::copy::require_equal(prev.as_ref(), f.source.as_ref(), &f.name, &JobContext::default()).is_ok() {
+                    warnings.push(format!("{} appears in more than one input; identical, keeping one copy", f.name));
                     continue;
                 }
-                return Err(Error::conflict(format!("{} appears in several inputs with different sizes", f.name)));
+                return Err(Error::conflict(format!("{} appears in several inputs with different contents", f.name))
+                    .with_suggestion("one of the inputs is damaged or modified; verify them and remove the bad one"));
             }
-            seen.insert(f.name.clone(), size);
+            seen.insert(f.name.clone(), f.source.clone());
             let decompress = f.kind == FileKind::Ncz && (!opts.target.is_compressed() || opts.force_decompress);
             let mut action = "copy";
             let mut out_name = f.name.clone();
@@ -167,6 +195,13 @@ impl Repack {
                     continue;
                 }
                 FileKind::Nca | FileKind::MetaNca | FileKind::Ncz => {
+                    if let (Some(c), FileKind::Nca) = (&opts.compress, f.kind) {
+                        // Without a readable header the member would be copied as is and the
+                        // result passed off as compressed.
+                        if size >= c.min_size.max(0x4000) && !inputs.iter().any(|p| p.titles.nca.contains_key(&f.name)) {
+                            return Err(Error::needs_keys(format!("{}: the NCA header cannot be read with the supplied keys", f.name)));
+                        }
+                    }
                     if decompress {
                         out_name = format!("{}.nca", f.name.trim_end_matches(".ncz"));
                         action = "decompress";
@@ -324,7 +359,11 @@ impl Repack {
         }
         job.progress(crate::Phase::Verifying, 0, None);
         f.flush_for_verify()?;
-        let report = verify_written(f.temp_path(), &self.members, self.opts.target, job)?;
+        let mut report = verify_written(f.temp_path(), &self.selection, &self.members, self.opts.target, job)?;
+        let copied = self.selection.iter().zip(&self.members).filter(|(_, m)| m.action == "copy" || m.action.contains("convert"));
+        for w in check_content_ids(copied.map(|(f, _)| f), job)? {
+            report.warn(CheckLevel::Content, "source content ID", w);
+        }
         if !report.no_failures() {
             return Err(Error::new(ErrorCode::VerificationFailed, "written package failed verification; output discarded"));
         }
@@ -332,9 +371,15 @@ impl Repack {
     }
 }
 
-/// Re-open a written package and check its members; content IDs are re-hashed for
-/// members that were transformed (decompressed/compressed).
-fn verify_written(path: &Path, plan: &[MemberPlan], target: PackageFormat, job: &JobContext) -> Result<VerifyReport> {
+/// Re-open a written package and check its members: copied members are compared with their
+/// source, and content IDs are re-hashed for transformed (decompressed/compressed) ones.
+fn verify_written(
+    path: &Path,
+    selection: &[ContentFile],
+    plan: &[MemberPlan],
+    target: PackageFormat,
+    job: &JobContext,
+) -> Result<VerifyReport> {
     let src: SharedSource = Arc::new(FileSource::open(path)?);
     let pkg = open_package(src, &OpenContext::default())?;
     let mut r = VerifyReport::new(target.format_id(), VerifyLevel::Content);
@@ -344,7 +389,7 @@ fn verify_written(path: &Path, plan: &[MemberPlan], target: PackageFormat, job: 
         let hashes = x.verify_hashes()?;
         r.check(CheckLevel::Structure, "HFS0 hashes", hashes.iter().all(|(_, ok)| *ok), format!("{} hashes", hashes.len()));
     }
-    for m in plan {
+    for (src_file, m) in selection.iter().zip(plan) {
         let f = match pkg.files.iter().find(|f| f.name == m.output_name) {
             Some(f) => f,
             None => {
@@ -355,7 +400,13 @@ fn verify_written(path: &Path, plan: &[MemberPlan], target: PackageFormat, job: 
         if let Some(s) = m.size {
             r.check(CheckLevel::Structure, &format!("{} size", m.output_name), f.source.len()? == s, format!("{s} bytes"));
         }
-        if m.action == "copy" || m.action.contains("convert") {
+        if m.action == "copy" {
+            crate::copy::require_equal(src_file.source.as_ref(), f.source.as_ref(), &m.output_name, job)?;
+            r.pass(CheckLevel::Content, &format!("{} matches source", m.output_name), None);
+            continue;
+        }
+        if m.action.contains("convert") {
+            r.skip(CheckLevel::Content, &m.output_name, "header rewritten on request, so it no longer equals its source");
             continue;
         }
         let id = match content_id_of(&m.source_name) {
@@ -367,7 +418,8 @@ fn verify_written(path: &Path, plan: &[MemberPlan], target: PackageFormat, job: 
         };
         let restored: SharedSource = if f.kind == FileKind::Ncz { Arc::new(NczSource::open(f.source.clone())?) } else { f.source.clone() };
         let len = restored.len()?;
-        let h = hex(&crate::crypto::hash_range(restored.as_ref(), 0, len, crate::crypto::HashAlg::Sha256, None)?);
+        let mut p = crate::ByteProgress::new(job, crate::Phase::Verifying, Some(len));
+        let h = hex(&crate::crypto::hash_range(restored.as_ref(), 0, len, crate::crypto::HashAlg::Sha256, Some(&mut p))?);
         r.check(
             CheckLevel::Reproducibility,
             &format!("{} restores original NCA", m.output_name),
@@ -377,6 +429,10 @@ fn verify_written(path: &Path, plan: &[MemberPlan], target: PackageFormat, job: 
         job.check_cancel()?;
     }
     Ok(r)
+}
+
+pub(crate) fn verification_warnings(r: &VerifyReport) -> impl Iterator<Item = String> + '_ {
+    r.checks.iter().filter(|c| c.status == crate::CheckStatus::Warning).filter_map(|c| c.detail.clone())
 }
 
 /// Shared plan wrapper.
@@ -399,6 +455,7 @@ impl PackagePlan {
         let mut rep = OperationReport::new(self.plan.operation, inputs);
         rep.outputs.push(OutputRecord::from_path(&path, Some(self.repack.opts.target.format_id()), &self.repack.guarantees)?);
         rep.warnings = self.plan.warnings.clone();
+        rep.warnings.extend(verification_warnings(&verification));
         rep.verification = Some(verification);
         rep.metadata = self.plan.details.clone();
         rep.diagnostics = job.take_diagnostics();

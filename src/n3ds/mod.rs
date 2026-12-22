@@ -159,10 +159,10 @@ impl Backend for N3dsBackend {
                 f.flush_for_verify()?;
                 let back = cia::Cia::open(Arc::new(FileSource::open(f.temp_path())?))?;
                 for (c, (_, s)) in back.contents.iter().zip(&parts) {
-                    let h = crate::crypto::hash_range(back.raw_content(c)?.as_ref(), 0, c.size, crate::crypto::HashAlg::Sha256, None)?;
-                    let w = crate::crypto::hash_range(s.as_ref(), 0, s.len()?, crate::crypto::HashAlg::Sha256, None)?;
-                    if h != w || crate::hex(&h) != c.hash {
-                        return Err(Error::new(ErrorCode::VerificationFailed, "CIA content does not match its source partition"));
+                    let alg = crate::crypto::HashAlg::Sha256;
+                    let h = crate::copy::require_equal_hashed(s.as_ref(), back.raw_content(c)?.as_ref(), "CIA content", alg, job)?;
+                    if crate::hex(&h) != c.hash {
+                        return Err(Error::new(ErrorCode::VerificationFailed, "CIA content does not match its recorded hash"));
                     }
                 }
                 let out = f.finish()?;

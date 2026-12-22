@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Romux</title>
+<meta name="description" content="Inspect, verify, extract and convert console game dumps in your browser. Files never leave your computer.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header id="drop">
+  <h1>Romux</h1>
+  <button id="pick" type="button">Add files</button>
+  <button id="pick-folder" type="button">Add folder</button>
+  <span class="soft" id="hint">or drop them here. Files stay on this computer.</span>
+  <input type="file" id="files" multiple hidden>
+  <input type="file" id="folder" webkitdirectory hidden>
+</header>
+
+<main>
+  <noscript><p class="notice bad">This page needs JavaScript.</p></noscript>
+  <p class="notice" id="loading" role="status">Loading…</p>
+
+  <div class="work" id="work" hidden>
+    <ul class="list" id="list" aria-label="Files"></ul>
+    <div id="panel" tabindex="-1" aria-live="polite"></div>
+  </div>
+
+  <div class="row" id="key-row">
+    <button type="button" id="pick-keys">Key file</button>
+    <span class="soft" id="key-state">None. Only encrypted formats need one.</span>
+    <button type="button" id="drop-keys" hidden>Forget</button>
+    <input type="file" id="keys" hidden>
+  </div>
+
+  <details id="console">
+    <summary>Console</summary>
+    <form id="command-form">
+      <label for="command">romux</label>
+      <input id="command" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="--help">
+      <button>Run</button>
+    </form>
+    <pre id="output" tabindex="0" hidden></pre>
+  </details>
+</main>
+
+<footer><span id="version"></span> <a href="https://github.com/Aspenini/romux">Source</a> <a href="https://github.com/Aspenini/romux/blob/master/docs/cli-reference.md">Commands</a></footer>
+
+<div id="status" hidden>
+  <div class="status-text"><strong id="status-label"></strong><span id="status-detail"></span></div>
+  <progress id="status-bar" max="100"></progress>
+  <button type="button" id="cancel">Cancel</button>
+</div>
+</body>
+</html>

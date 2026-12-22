@@ -241,6 +241,7 @@ impl Backend for XboxBackend {
                 crate::copy_all(&part, &mut f, &mut p)?;
                 f.flush_for_verify()?;
                 let back: SharedSource = Arc::new(FileSource::open(f.temp_path())?);
+                crate::copy::require_equal(&part, back.as_ref(), "exported image", job)?;
                 if xdvdfs::Xdvdfs::open(back, 0, &job.limits)?.entries.len() != entries {
                     return Err(Error::new(crate::ErrorCode::VerificationFailed, "exported image lists a different file set"));
                 }
@@ -471,7 +472,11 @@ pub fn plan_repack_xiso(dir: &Path, output: &Path, policy: &IoPolicy) -> Result<
         return Err(Error::invalid_arg(format!("{} is not a directory", dir.display())));
     }
     crate::check_output_target(output, policy, &[])?;
+    let files = crate::copy::collect_dir(dir, &crate::ResourceLimits::default())?;
     let mut plan = TransformPlan::new(Operation::Repack);
+    for (_, p) in &files {
+        plan.inputs.push(PlanInput::capture(p, "file", XBOX_XISO)?);
+    }
     plan.outputs.push(PlanOutput {
         path: output.to_path_buf(),
         format: Some(XBOX_XISO),
@@ -485,22 +490,22 @@ pub fn plan_repack_xiso(dir: &Path, output: &Path, policy: &IoPolicy) -> Result<
         OutputGuarantee::NotAuthentic,
         OutputGuarantee::CompatibilityUnverified,
     ];
-    let dir = dir.to_path_buf();
     Ok(ClosurePlan::new(
         plan,
         Box::new(move |plan, job| {
             let mut b = xdvdfs::XisoBuilder::new();
-            b.add_dir_tree(&dir)?;
-            let mut f = AtomicFile::create(&plan.outputs[0].path, &job.io, &[])?;
-            let n = b.write(&mut f, job)?;
+            for (rel, p) in &files {
+                b.add_file(rel, Arc::new(FileSource::open(p)?))?;
+            }
+            let mut f = AtomicFile::create(&plan.outputs[0].path, &job.io, &plan.input_paths())?;
+            b.write(&mut f, job)?;
             f.flush_for_verify()?;
             let back: SharedSource = Arc::new(FileSource::open(f.temp_path())?);
-            let fs = xdvdfs::Xdvdfs::open(back, 0, &job.limits)?;
-            if fs.entries.iter().filter(|e| !e.is_dir).count() != n {
-                return Err(Error::new(crate::ErrorCode::VerificationFailed, "rebuilt XISO lists a different file count"));
-            }
+            let back = XboxBackend.open(XBOX_XISO, back, &OpenContext { limits: job.limits, ..Default::default() })?;
+            crate::copy::require_same_tree(back.as_ref(), &files, job)?;
+            drop(back);
             let out = f.finish()?;
-            let mut rep = OperationReport::new(Operation::Repack, vec![]);
+            let mut rep = OperationReport::new(Operation::Repack, plan.input_paths());
             rep.outputs.push(OutputRecord::from_path(&out, Some(XBOX_XISO), &plan.guarantees)?);
             Ok(rep)
         }),

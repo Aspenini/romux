@@ -235,7 +235,7 @@ impl DataSource for NczSource {
         crate::check_range(offset, out.len() as u64, self.header.nca_size)?;
         let mut done = 0usize;
         if offset < NCZ_HEADER_OFFSET {
-            let n = ((NCZ_HEADER_OFFSET - offset) as usize).min(out.len());
+            let n = (NCZ_HEADER_OFFSET - offset).min(out.len() as u64) as usize;
             self.src.read_exact_at(offset, &mut out[..n])?;
             done = n;
         }
@@ -333,7 +333,7 @@ pub fn compress(nca: &crate::switch::nca::Nca, out: &mut dyn WriteSeek, opts: Co
             let mut buf = vec![0u8; 1 << 20];
             let mut pos = NCZ_HEADER_OFFSET;
             while pos < total {
-                let n = ((total - pos) as usize).min(buf.len());
+                let n = (total - pos).min(buf.len() as u64) as usize;
                 body.read(pos, &mut buf[..n])?;
                 enc.write_all(&buf[..n])?;
                 pos += n as u64;
@@ -370,13 +370,15 @@ pub fn compress(nca: &crate::switch::nca::Nca, out: &mut dyn WriteSeek, opts: Co
                     body.read(start, &mut d)?;
                     plain.push(d);
                 }
-                let comp: Vec<Result<Vec<u8>>> = std::thread::scope(|s| {
-                    let hs: Vec<_> = plain
-                        .iter()
-                        .map(|d| s.spawn(move || crate::compression::compress(crate::compression::Codec::Zstd, d, opts.level)))
-                        .collect();
-                    hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(Error::internal("worker panicked")))).collect()
-                });
+                let zstd = |d: &[u8]| crate::compression::compress(crate::compression::Codec::Zstd, d, opts.level);
+                let comp: Vec<Result<Vec<u8>>> = if plain.len() > 1 {
+                    std::thread::scope(|s| {
+                        let hs: Vec<_> = plain.iter().map(|d| s.spawn(|| zstd(d))).collect();
+                        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(Error::internal("worker panicked")))).collect()
+                    })
+                } else {
+                    plain.iter().map(|d| zstd(d)).collect()
+                };
                 for (d, c) in plain.into_iter().zip(comp) {
                     let c = c?;
                     prog.advance(d.len() as u64)?;

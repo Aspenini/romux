@@ -164,11 +164,7 @@ impl Backend for SnesBackend {
                 crate::copy_all(rom.as_ref(), &mut f, &mut p)?;
                 f.flush_for_verify()?;
                 let back = headerless(&(Arc::new(FileSource::open(f.temp_path())?) as SharedSource))?;
-                let a = crate::crypto::hash_range(rom.as_ref(), 0, len, crate::crypto::HashAlg::Sha1, None)?;
-                let b = crate::crypto::hash_range(back.as_ref(), 0, back.len()?, crate::crypto::HashAlg::Sha1, None)?;
-                if a != b {
-                    return Err(Error::new(crate::ErrorCode::VerificationFailed, "converted ROM content differs"));
-                }
+                let a = crate::copy::require_equal_hashed(rom.as_ref(), back.as_ref(), "converted ROM", crate::crypto::HashAlg::Sha1, job)?;
                 let out = f.finish()?;
                 let mut rep = OperationReport::new(Operation::Convert, plan.input_paths());
                 rep.outputs.push(OutputRecord::from_path(&out, Some(to), &plan.guarantees)?);

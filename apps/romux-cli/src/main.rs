@@ -403,7 +403,7 @@ fn parse_size(s: &str) -> Result<u64> {
         Some('T') => (&s[..s.len() - 1], 1 << 40),
         _ => (s, 1),
     };
-    num.trim().parse::<u64>().map(|n| n * mult).map_err(|_| Error::invalid_arg(format!("invalid size {s:?}")))
+    num.trim().parse::<u64>().ok().and_then(|n| n.checked_mul(mult)).ok_or_else(|| Error::invalid_arg(format!("invalid size {s:?}")))
 }
 
 fn parse_options(opts: &[String]) -> Result<BTreeMap<String, String>> {
@@ -529,7 +529,7 @@ impl App {
             return Ok(exit::SUCCESS);
         }
         let job = self.job()?;
-        let out = romux::SafeOutputDir::create(&a.output, &job.io)?;
+        let out = romux::SafeOutputDir::create(&a.output, &job.io)?.protecting([a.input.clone()]);
         let rep = romux::extract_to_dir(r.as_ref(), &out, &a.filter, &job)?;
         env.outputs = vec![serde_json::json!({"path": a.output, "kind": "directory", "files": rep.files, "bytes": rep.bytes})];
         env.metadata.insert("skipped".into(), serde_json::to_value(&rep.skipped).unwrap_or_default());
@@ -950,6 +950,7 @@ fn main() {
     };
     let printer = Printer::new(cli.global.json, cli.global.quiet, cli.global.verbose, color);
     let cancel = CancelToken::new();
+    #[cfg(not(target_family = "wasm"))]
     {
         let c = cancel.clone();
         let _ = ctrlc::set_handler(move || c.cancel());

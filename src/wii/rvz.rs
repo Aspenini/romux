@@ -368,7 +368,7 @@ impl DataSource for WiaSource {
         let cs = self.header.chunk_size as u64;
         while !out.is_empty() {
             if offset < 0x80 {
-                let n = ((0x80 - offset) as usize).min(out.len());
+                let n = (0x80 - offset).min(out.len() as u64) as usize;
                 out[..n].copy_from_slice(&self.header.disc_header[offset as usize..offset as usize + n]);
                 out = &mut out[n..];
                 offset += n as u64;
@@ -1051,58 +1051,14 @@ pub fn write_rvz_wii_with<W: Write + Seek>(
     Ok(file_size)
 }
 
-#[cfg(test)]
-mod tests {
+/// Synthetic disc construction (feature `testkit`; not part of the stable API).
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit {
     use super::*;
-    use crate::MemorySource;
-    use std::sync::Arc;
-
-    #[test]
-    fn lfg_skip_matches_fill() {
-        let seed = [7u8; 68];
-        let mut a = Lfg::new(&seed);
-        let mut all = vec![0u8; 5000];
-        a.fill(&mut all);
-        let mut b = Lfg::new(&seed);
-        b.skip(3000);
-        let mut part = vec![0u8; 2000];
-        b.fill(&mut part);
-        assert_eq!(&all[3000..], &part[..]);
-    }
-
-    #[test]
-    fn packed_unpack_literal_and_junk() {
-        let seed = [3u8; 68];
-        let mut packed = Vec::new();
-        packed.extend_from_slice(&4u32.to_be_bytes());
-        packed.extend_from_slice(b"abcd");
-        packed.extend_from_slice(&(0x8000_0000u32 | 100).to_be_bytes());
-        packed.extend_from_slice(&seed);
-        let out = unpack(&packed, 0x10000, 104).unwrap();
-        assert_eq!(&out[..4], b"abcd");
-        let mut l = Lfg::new(&seed);
-        l.skip(4);
-        let mut j = vec![0u8; 100];
-        l.fill(&mut j);
-        assert_eq!(&out[4..], &j[..]);
-    }
-
-    #[test]
-    fn gc_rvz_roundtrip() {
-        let img = crate::wii::disc::testkit::gc_disc("GTST", "RVZ Test", &[("a.bin", vec![5u8; 70000]), ("b.txt", b"hello".to_vec())]);
-        let mut c = std::io::Cursor::new(Vec::new());
-        write_rvz_gc(&MemorySource::new(img.clone()), &mut c, 3, 0x20000, &JobContext::default()).unwrap();
-        let bytes = c.into_inner();
-        assert!(bytes.len() < img.len());
-        let w = WiaSource::open(Arc::new(MemorySource::new(bytes))).unwrap();
-        let mut back = vec![0u8; img.len()];
-        w.read_exact_at(0, &mut back).unwrap();
-        assert_eq!(back, img);
-    }
 
     /// Fill `out` with Nintendo-style junk for data-space offset `offset` onward (re-seeded
     /// at every 0x8000-byte block, with an arbitrary per-block seed).
-    fn fill_junk(out: &mut [u8], offset: u64) {
+    pub fn fill_junk(out: &mut [u8], offset: u64) {
         let mut i = 0;
         while i < out.len() {
             let abs = offset + i as u64;
@@ -1117,28 +1073,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn gc_rvz_packs_junk() {
-        let mut img = crate::wii::disc::testkit::gc_disc("GJNK", "Junk Test", &[("a.bin", vec![5u8; 70000])]);
-        let start = img.len();
-        img.resize(start + 0x300000, 0);
-        let off = start as u64 + 0x123;
-        fill_junk(&mut img[start + 0x123..], off);
-        let mut c = std::io::Cursor::new(Vec::new());
-        write_rvz_gc(&MemorySource::new(img.clone()), &mut c, 3, 0x20000, &JobContext::default()).unwrap();
-        let bytes = c.into_inner();
-        assert!(bytes.len() < 0x10000, "junk not packed: {} bytes", bytes.len());
-        let w = WiaSource::open(Arc::new(MemorySource::new(bytes))).unwrap();
-        assert!(w.groups.iter().any(|g| g.packed_size != 0));
-        let mut back = vec![0u8; img.len()];
-        w.read_exact_at(0, &mut back).unwrap();
-        assert!(back == img);
-    }
-
     /// Synthetic encrypted Wii disc: one partition of `sectors` sectors. Hash group 1 is
     /// all-zero plaintext, sectors 140..150 are scrubbed (raw zeros), sector 5 has non-zero
     /// hash padding and sector 6 a wrong H0 hash. Returns (image, common key).
-    fn wii_disc(sectors: u64) -> (Vec<u8>, [u8; 16]) {
+    pub fn wii_disc(sectors: u64) -> (Vec<u8>, [u8; 16]) {
         let ck = [0x11u8; 16];
         let tk = [0x22u8; 16];
         let tid = 0x0001_0000_5254_5354u64;
@@ -1217,6 +1155,75 @@ mod tests {
         let n = img.len();
         img[n - 0x100..].fill(0x5A);
         (img, ck)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::{fill_junk, wii_disc};
+    use super::*;
+    use crate::MemorySource;
+    use std::sync::Arc;
+
+    #[test]
+    fn lfg_skip_matches_fill() {
+        let seed = [7u8; 68];
+        let mut a = Lfg::new(&seed);
+        let mut all = vec![0u8; 5000];
+        a.fill(&mut all);
+        let mut b = Lfg::new(&seed);
+        b.skip(3000);
+        let mut part = vec![0u8; 2000];
+        b.fill(&mut part);
+        assert_eq!(&all[3000..], &part[..]);
+    }
+
+    #[test]
+    fn packed_unpack_literal_and_junk() {
+        let seed = [3u8; 68];
+        let mut packed = Vec::new();
+        packed.extend_from_slice(&4u32.to_be_bytes());
+        packed.extend_from_slice(b"abcd");
+        packed.extend_from_slice(&(0x8000_0000u32 | 100).to_be_bytes());
+        packed.extend_from_slice(&seed);
+        let out = unpack(&packed, 0x10000, 104).unwrap();
+        assert_eq!(&out[..4], b"abcd");
+        let mut l = Lfg::new(&seed);
+        l.skip(4);
+        let mut j = vec![0u8; 100];
+        l.fill(&mut j);
+        assert_eq!(&out[4..], &j[..]);
+    }
+
+    #[test]
+    fn gc_rvz_roundtrip() {
+        let img = crate::wii::disc::testkit::gc_disc("GTST", "RVZ Test", &[("a.bin", vec![5u8; 70000]), ("b.txt", b"hello".to_vec())]);
+        let mut c = std::io::Cursor::new(Vec::new());
+        write_rvz_gc(&MemorySource::new(img.clone()), &mut c, 3, 0x20000, &JobContext::default()).unwrap();
+        let bytes = c.into_inner();
+        assert!(bytes.len() < img.len());
+        let w = WiaSource::open(Arc::new(MemorySource::new(bytes))).unwrap();
+        let mut back = vec![0u8; img.len()];
+        w.read_exact_at(0, &mut back).unwrap();
+        assert_eq!(back, img);
+    }
+
+    #[test]
+    fn gc_rvz_packs_junk() {
+        let mut img = crate::wii::disc::testkit::gc_disc("GJNK", "Junk Test", &[("a.bin", vec![5u8; 70000])]);
+        let start = img.len();
+        img.resize(start + 0x300000, 0);
+        let off = start as u64 + 0x123;
+        fill_junk(&mut img[start + 0x123..], off);
+        let mut c = std::io::Cursor::new(Vec::new());
+        write_rvz_gc(&MemorySource::new(img.clone()), &mut c, 3, 0x20000, &JobContext::default()).unwrap();
+        let bytes = c.into_inner();
+        assert!(bytes.len() < 0x10000, "junk not packed: {} bytes", bytes.len());
+        let w = WiaSource::open(Arc::new(MemorySource::new(bytes))).unwrap();
+        assert!(w.groups.iter().any(|g| g.packed_size != 0));
+        let mut back = vec![0u8; img.len()];
+        w.read_exact_at(0, &mut back).unwrap();
+        assert!(back == img);
     }
 
     #[test]

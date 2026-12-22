@@ -59,7 +59,7 @@ impl DataSource for WuxSource {
         while !out.is_empty() {
             let s = offset / self.sector_size;
             let within = offset % self.sector_size;
-            let n = ((self.sector_size - within) as usize).min(out.len());
+            let n = (self.sector_size - within).min(out.len() as u64) as usize;
             let phys = self.data_offset + self.index[s as usize] as u64 * self.sector_size + within;
             self.src.read_exact_at(phys, &mut out[..n])?;
             out = &mut out[n..];

@@ -983,7 +983,7 @@ fn write_extent<W: Write + Seek>(out: &mut W, at: u64, f: &TreeFile, level: Opti
             let mut done = 0u64;
             while done < size {
                 job.check_cancel()?;
-                let n = ((size - done) as usize).min(CHUNK);
+                let n = (size - done).min(CHUNK as u64) as usize;
                 f.source.read_exact_at(done, &mut buf[..n])?;
                 enc.write_all(&buf[..n])?;
                 done += n as u64;

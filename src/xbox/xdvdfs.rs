@@ -7,7 +7,6 @@ use crate::binary::{ByteWriter, u16le, u32le};
 use crate::{DataSource, Error, JobContext, ResourceLimits, Result, SharedSource, SubSource, read_vec};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
-use std::path::Path;
 
 pub const SECTOR: u64 = 2048;
 pub const MAGIC: &[u8; 20] = b"MICROSOFT*XBOX*MEDIA";
@@ -183,27 +182,6 @@ impl XisoBuilder {
         }
         cur.insert(last.clone(), BNode::File(data));
         self.count += 1;
-        Ok(())
-    }
-
-    pub fn add_dir_tree(&mut self, dir: &Path) -> Result<()> {
-        let mut stack = vec![(dir.to_path_buf(), String::new())];
-        while let Some((d, rel)) = stack.pop() {
-            let mut items: Vec<_> = std::fs::read_dir(&d)?.collect::<std::io::Result<Vec<_>>>()?;
-            items.sort_by_key(|e| e.file_name());
-            for e in items {
-                let ft = e.file_type()?;
-                let name = e.file_name().to_string_lossy().into_owned();
-                let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-                if ft.is_symlink() {
-                    return Err(Error::unsafe_path(format!("symlink {r} is not followed")));
-                } else if ft.is_dir() {
-                    stack.push((e.path(), r));
-                } else {
-                    self.add_file(&r, std::sync::Arc::new(crate::FileSource::open(e.path())?))?;
-                }
-            }
-        }
         Ok(())
     }
 

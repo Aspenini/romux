@@ -132,7 +132,7 @@ impl DataSource for IndirectSource {
             };
             let e = self.entries[idx];
             let end = self.entries.get(idx + 1).map(|n| n.virtual_offset).unwrap_or(self.len);
-            let n = ((end - v) as usize).min(out.len() - done);
+            let n = (end - v).min((out.len() - done) as u64) as usize;
             let phys = e.physical_offset + (v - e.virtual_offset);
             let src = if e.storage == 0 { &self.base } else { &self.patch };
             src.read_exact_at(phys, &mut out[done..done + n])?;

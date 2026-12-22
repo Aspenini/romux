@@ -139,7 +139,7 @@ pub fn compress(src: &dyn DataSource, out: &mut dyn Write, level: u32, job: &Job
     while b < blocks {
         job.check_cancel()?;
         let n = batch.min(blocks - b);
-        for (c, stored) in compress_batch(src, b, n, total, level)? {
+        for (c, stored) in compress_batch(src, b, n, total, level, job.threads)? {
             sizes.push((c.len() as u32, stored));
         }
         b += n;
@@ -183,7 +183,7 @@ pub fn compress(src: &dyn DataSource, out: &mut dyn Write, level: u32, job: &Job
     while b < blocks {
         job.check_cancel()?;
         let n = batch.min(blocks - b);
-        for (k, (c, _)) in compress_batch(src, b, n, total, level)?.into_iter().enumerate() {
+        for (k, (c, _)) in compress_batch(src, b, n, total, level, job.threads)?.into_iter().enumerate() {
             let i = b as usize + k;
             if c.len() as u32 != sizes[i].0 {
                 return Err(Error::internal("non-deterministic block compression"));
@@ -199,7 +199,7 @@ pub fn compress(src: &dyn DataSource, out: &mut dyn Write, level: u32, job: &Job
     Ok(starts[sizes.len()])
 }
 
-fn compress_batch(src: &dyn DataSource, first: u64, n: u64, total: u64, level: u32) -> Result<Vec<(Vec<u8>, bool)>> {
+fn compress_batch(src: &dyn DataSource, first: u64, n: u64, total: u64, level: u32, threads: usize) -> Result<Vec<(Vec<u8>, bool)>> {
     let bs = 2048u64;
     let mut plain = Vec::with_capacity(n as usize);
     for k in 0..n {
@@ -209,13 +209,17 @@ fn compress_batch(src: &dyn DataSource, first: u64, n: u64, total: u64, level: u
         src.read_exact_at(off, &mut d)?;
         plain.push(d);
     }
-    let comp: Vec<Result<Vec<u8>>> = std::thread::scope(|s| {
-        let hs: Vec<_> = plain
-            .chunks(16)
-            .map(|chunk| s.spawn(move || chunk.iter().map(|d| zcompress(Codec::Deflate, d, level as i32)).collect::<Vec<_>>()))
-            .collect();
-        hs.into_iter().flat_map(|h| h.join().unwrap_or_else(|_| vec![Err(Error::internal("worker panicked"))])).collect()
-    });
+    let comp: Vec<Result<Vec<u8>>> = if threads > 1 {
+        std::thread::scope(|s| {
+            let hs: Vec<_> = plain
+                .chunks(16)
+                .map(|chunk| s.spawn(move || chunk.iter().map(|d| zcompress(Codec::Deflate, d, level as i32)).collect::<Vec<_>>()))
+                .collect();
+            hs.into_iter().flat_map(|h| h.join().unwrap_or_else(|_| vec![Err(Error::internal("worker panicked"))])).collect()
+        })
+    } else {
+        plain.iter().map(|d| zcompress(Codec::Deflate, d, level as i32)).collect()
+    };
     plain
         .into_iter()
         .zip(comp)

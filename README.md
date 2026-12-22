@@ -33,6 +33,11 @@ certificates or firmware.
 `supported`, `conditional`, `read-only` or `unsupported`. It is **generated from the live
 backend declarations**, and a test fails if the file goes stale.
 
+## In the browser
+
+<https://aspenini.github.io/romux/> runs the same code compiled to WebAssembly. Files are
+processed on your computer and are never uploaded.
+
 ## Quick start
 
 Install the CLI from crates.io:

@@ -211,7 +211,7 @@ pub fn extract(
     job: &JobContext,
 ) -> Result<ExtractReport> {
     let reader = registry().open(source.clone(), ctx)?;
-    let out = SafeOutputDir::create(output, &job.io)?;
+    let out = SafeOutputDir::create(output, &job.io)?.protecting(source.identity().path);
     extract_to_dir(reader.as_ref(), &out, filters, job)
 }
 

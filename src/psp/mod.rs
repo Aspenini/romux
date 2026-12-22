@@ -188,11 +188,7 @@ impl Backend for PspBackend {
                     cso::compress(src.as_ref(), &mut f, level, job)?;
                     f.flush_for_verify()?;
                     let back = cso::CsoSource::open(Arc::new(crate::FileSource::open(f.temp_path())?))?;
-                    let a = crate::crypto::hash_range(src.as_ref(), 0, src.len()?, crate::crypto::HashAlg::Sha256, None)?;
-                    let b = crate::crypto::hash_range(&back, 0, back.len()?, crate::crypto::HashAlg::Sha256, None)?;
-                    if a != b {
-                        return Err(Error::new(crate::ErrorCode::VerificationFailed, "CSO does not decompress to the input"));
-                    }
+                    let a = crate::copy::require_equal_hashed(src.as_ref(), &back, "CSO", crate::crypto::HashAlg::Sha256, job)?;
                     let out = f.finish()?;
                     let mut rep = OperationReport::new(plan.operation, plan.input_paths());
                     rep.outputs.push(OutputRecord::from_path(&out, Some(PSP_CSO), &plan.guarantees)?);

@@ -146,11 +146,7 @@ impl Backend for WiiUBackend {
                     rep.metadata.insert("unique_sectors".into(), unique.into());
                     f.flush_for_verify()?;
                     let back = wux::WuxSource::open(Arc::new(FileSource::open(f.temp_path())?))?;
-                    let a = crate::crypto::hash_range(src.as_ref(), 0, src.len()?, crate::crypto::HashAlg::Sha256, None)?;
-                    let b = crate::crypto::hash_range(&back, 0, back.len()?, crate::crypto::HashAlg::Sha256, None)?;
-                    if a != b {
-                        return Err(Error::new(ErrorCode::VerificationFailed, "WUX does not restore the input"));
-                    }
+                    crate::copy::require_equal(src.as_ref(), &back, "WUX", job)?;
                 } else {
                     let w = wux::WuxSource::open(src.clone())?;
                     let mut p = crate::ByteProgress::new(job, crate::Phase::Writing, Some(w.len()?));
@@ -368,9 +364,14 @@ pub fn plan_apply_update_tree(base: &Path, update: &Path, output: &Path, policy:
     if output.exists() && std::fs::read_dir(output)?.next().is_some() && !policy.overwrite {
         return Err(Error::conflict(format!("output directory {} is not empty", output.display())));
     }
-    let base_files = crate::disc::collect_dir(base, &crate::ResourceLimits::default())?;
-    let upd_files = crate::disc::collect_dir(update, &crate::ResourceLimits::default())?;
+    let base_files = crate::copy::collect_dir(base, &crate::ResourceLimits::default())?;
+    let upd_files = crate::copy::collect_dir(update, &crate::ResourceLimits::default())?;
     let mut plan = TransformPlan::new(Operation::ApplyUpdate);
+    for (files, role) in [(&base_files, "base file"), (&upd_files, "update file")] {
+        for (_, p) in files {
+            plan.inputs.push(PlanInput::capture(p, role, WIIU_TITLE)?);
+        }
+    }
     plan.outputs.push(PlanOutput {
         path: output.to_path_buf(),
         format: None,
@@ -383,7 +384,7 @@ pub fn plan_apply_update_tree(base: &Path, update: &Path, output: &Path, policy:
     Ok(ClosurePlan::new(
         plan,
         Box::new(move |plan, job| {
-            let dir = SafeOutputDir::create(&plan.outputs[0].path, &job.io)?;
+            let dir = SafeOutputDir::create(&plan.outputs[0].path, &job.io)?.protecting(plan.input_paths());
             let mut merged: std::collections::BTreeMap<String, (PathBuf, &'static str)> = std::collections::BTreeMap::new();
             for (r, p) in &base_files {
                 merged.insert(r.clone(), (p.clone(), "base"));

@@ -209,7 +209,7 @@ impl ApplyUpdatePlan {
         let keys = self.ctx.keys.clone();
         let limits = self.ctx.limits;
         let out_dir = self.plan.outputs[0].path.clone();
-        let dir = SafeOutputDir::create(&out_dir, &job.io)?;
+        let dir = SafeOutputDir::create(&out_dir, &job.io)?.protecting(self.plan.input_paths());
         let pnca = program_nca(&self.update, &self.update_cnmt, keys.as_ref())?;
         let bnca = program_nca(&self.base, &self.base_cnmt, keys.as_ref())?;
         let mut notes = Vec::new();

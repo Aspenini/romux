@@ -333,7 +333,7 @@ pub fn copier_header(rom_len: u64) -> [u8; 512] {
 /// Synthetic ROM builder (feature `testkit`; not part of the stable API).
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit {
-    use super::Mapping;
+    pub use super::Mapping;
 
     /// Build a ROM of `size` bytes with a valid header at `mapping` and a correct checksum.
     pub fn rom(size: usize, mapping: Mapping, title: &str, game_code: Option<&str>) -> Vec<u8> {

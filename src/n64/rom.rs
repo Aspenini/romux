@@ -94,7 +94,7 @@ pub fn write_order(native: &dyn DataSource, to: ByteOrder, out: &mut dyn Write, 
     let mut buf = vec![0u8; 1 << 20];
     let mut pos = 0u64;
     while pos < len {
-        let n = ((len - pos) as usize).min(buf.len());
+        let n = (len - pos).min(buf.len() as u64) as usize;
         native.read_exact_at(pos, &mut buf[..n])?;
         to.swap(&mut buf[..n / 4 * 4]);
         out.write_all(&buf[..n])?;

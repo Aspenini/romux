@@ -18,7 +18,7 @@ use crate::{
     OutputGuarantee, OutputRecord, PackageInfo, PackageReader, PlanInput, PlanOutput, PlannedOperation, Platform, ProbeEvidence,
     ProbeLimits, ResourceLimits, Result, SharedSource, Support, TransformPlan, VerifyLevel, VerifyReport,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 pub const VITA_VPK: FormatId = FormatId("vita.vpk");
@@ -243,7 +243,7 @@ pub fn plan_repack_vpk(dir: &Path, output: &Path, policy: &IoPolicy) -> Result<B
         return Err(Error::invalid_arg("a VPK requires sce_sys/param.sfo in the source directory"));
     }
     crate::check_output_target(output, policy, &[])?;
-    let files = collect(dir)?;
+    let files = crate::copy::collect_dir(dir, &crate::ResourceLimits::default())?;
     let mut plan = TransformPlan::new(Operation::Repack);
     for (_, p) in &files {
         plan.inputs.push(PlanInput::capture(p, "file", VITA_VPK)?);
@@ -260,7 +260,7 @@ pub fn plan_repack_vpk(dir: &Path, output: &Path, policy: &IoPolicy) -> Result<B
     Ok(ClosurePlan::new(
         plan,
         Box::new(move |plan, job| {
-            let mut f = AtomicFile::create(&plan.outputs[0].path, &job.io, &[])?;
+            let mut f = AtomicFile::create(&plan.outputs[0].path, &job.io, &plan.input_paths())?;
             {
                 let mut z = zip::ZipWriter::new(&mut f);
                 for (rel, p) in &files {
@@ -272,39 +272,21 @@ pub fn plan_repack_vpk(dir: &Path, output: &Path, policy: &IoPolicy) -> Result<B
                 z.finish()?;
             }
             f.flush_for_verify()?;
-            let back = zip::ZipArchive::open(Arc::new(FileSource::open(f.temp_path())?), &job.limits)?;
-            if back.verify_crcs(job)?.iter().any(|(_, ok)| !ok) || back.entries.len() != files.len() {
+            let staged: SharedSource = Arc::new(FileSource::open(f.temp_path())?);
+            let back = zip::ZipArchive::open(staged.clone(), &job.limits)?;
+            if back.verify_crcs(job)?.iter().any(|(_, ok)| !ok) {
                 return Err(Error::new(crate::ErrorCode::VerificationFailed, "rebuilt VPK failed read-back verification"));
             }
+            drop(back);
+            let back = VitaBackend.open(VITA_VPK, staged, &OpenContext { limits: job.limits, ..Default::default() })?;
+            crate::copy::require_same_tree(back.as_ref(), &files, job)?;
+            drop(back);
             let out = f.finish()?;
             let mut rep = OperationReport::new(Operation::Repack, plan.input_paths());
             rep.outputs.push(OutputRecord::from_path(&out, Some(VITA_VPK), &plan.guarantees)?);
             Ok(rep)
         }),
     ))
-}
-
-fn collect(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let mut out = Vec::new();
-    let mut stack = vec![(dir.to_path_buf(), String::new())];
-    while let Some((d, rel)) = stack.pop() {
-        let mut items: Vec<_> = std::fs::read_dir(&d)?.collect::<std::io::Result<Vec<_>>>()?;
-        items.sort_by_key(|e| e.file_name());
-        for e in items {
-            let ft = e.file_type()?;
-            let name = e.file_name().to_string_lossy().into_owned();
-            let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-            if ft.is_symlink() {
-                return Err(Error::unsafe_path(format!("symlink {r} is not followed")));
-            } else if ft.is_dir() {
-                stack.push((e.path(), r));
-            } else {
-                out.push((r, e.path()));
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
 }
 
 #[cfg(test)]

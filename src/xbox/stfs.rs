@@ -164,7 +164,7 @@ impl DataSource for SvodSource {
     }
 }
 
-/// Lay a logical stream out as SVOD data parts (inverse of [`SvodSource`]; used by tests).
+/// Lay a logical stream out as SVOD data parts (inverse of `SvodSource`; used by tests).
 /// Synthetic-fixture builder (feature `testkit`; not part of the stable API).
 #[cfg(any(test, feature = "testkit"))]
 pub fn layout_parts(data: &[u8]) -> Vec<Vec<u8>> {

@@ -232,7 +232,7 @@ impl ZArchive {
         let mut buf = vec![0u8; 1 << 20];
         let mut pos = 0u64;
         while pos < len {
-            let n = ((len - pos) as usize).min(buf.len());
+            let n = (len - pos).min(buf.len() as u64) as usize;
             self.src.read_exact_at(pos, &mut buf[..n])?;
             for (k, b) in buf[..n].iter_mut().enumerate() {
                 let at = pos + k as u64;
@@ -379,7 +379,7 @@ impl ZarBuilder {
             while pos < len {
                 job.check_cancel()?;
                 let room = BLOCK as usize - block.len();
-                let k = ((len - pos) as usize).min(room);
+                let k = (len - pos).min(room as u64) as usize;
                 src.read_exact_at(pos, &mut buf[..k])?;
                 block.extend_from_slice(&buf[..k]);
                 pos += k as u64;
@@ -473,7 +473,7 @@ pub fn finalize_hash(file: &std::path::Path) -> Result<()> {
     let mut buf = vec![0u8; 1 << 20];
     let mut pos = 0;
     while pos < len {
-        let n = ((len - pos) as usize).min(buf.len());
+        let n = (len - pos).min(buf.len() as u64) as usize;
         src.read_exact_at(pos, &mut buf[..n])?;
         h.update(&buf[..n]);
         pos += n as u64;

@@ -175,12 +175,12 @@ impl HuffDecoder {
         small.lengths[0] = br.read(3) as u8;
         let start = br.read(3) as usize + 1;
         let mut count = 0u32;
-        for index in 1..24 {
+        for (index, length) in small.lengths.iter_mut().enumerate().take(24).skip(1) {
             if index < start || count == 7 {
-                small.lengths[index] = 0;
+                *length = 0;
             } else {
                 count = br.read(3);
-                small.lengths[index] = if count == 7 { 0 } else { count as u8 };
+                *length = if count == 7 { 0 } else { count as u8 };
             }
         }
         small.assign_and_build()?;

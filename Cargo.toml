@@ -7,7 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-homepage.workspace = true
 keywords = ["rom", "emulation", "nintendo", "playstation", "xbox"]
 categories = ["emulators", "parser-implementations", "compression", "filesystem"]
 readme = "README.md"
@@ -67,6 +66,11 @@ path = "tests/integration/main.rs"
 required-features = ["all-formats", "testkit"]
 
 [[test]]
+name = "safety"
+path = "tests/safety/main.rs"
+required-features = ["all-formats", "testkit"]
+
+[[test]]
 name = "compatibility"
 path = "tests/compatibility/main.rs"
 required-features = ["all-formats", "testkit"]
@@ -91,7 +95,6 @@ edition = "2024"
 rust-version = "1.87"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Aspenini/romux"
-homepage = "https://github.com/Aspenini/romux"
 authors = ["Aspenini"]
 
 [workspace.dependencies]
@@ -122,6 +125,8 @@ type_complexity = "allow"
 [profile.release]
 lto = "thin"
 codegen-units = 4
+# A wrapped offset must stop an operation, never reach a user's file.
+overflow-checks = true
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -135,6 +135,10 @@ impl CompressBuilder {
         opts.compress = Some(c);
         let repack = Repack::new(&[&pkg], pkg.files.clone(), opts, self.ctx.keys.as_ref())?;
         describe(&mut plan, &repack, "compressed package", None);
+        if !repack.members.iter().any(|m| m.action == "compress") {
+            plan.warnings
+                .push(format!("no content reaches the {}-byte compression minimum; the output is an uncompressed copy", c.min_size));
+        }
         plan.steps.push(format!(
             "zstd level {}, {}",
             c.level,
@@ -199,6 +203,7 @@ impl SplitPlan {
             let target = dir.resolve(name, false)?;
             let (path, v) = repack.write(&target, &inputs, self.keys.clone(), job)?;
             rep.outputs.push(OutputRecord::from_path(&path, Some(repack.opts.target.format_id()), &repack.guarantees)?);
+            rep.warnings.extend(crate::switch::bundle::verification_warnings(&v));
             if let Some(prev) = rep.verification.as_mut() {
                 prev.merge_prefixed(name, v);
             } else {
@@ -207,7 +212,7 @@ impl SplitPlan {
                 rep.verification = Some(all);
             }
         }
-        rep.warnings = self.plan.warnings.clone();
+        rep.warnings.extend(self.plan.warnings.iter().cloned());
         Ok(rep)
     }
 }
@@ -343,13 +348,9 @@ pub fn plan_single_archive(
                         crate::switch::ncz::CompressOptions { level, block_exponent: block, min_size: 0 },
                         job,
                     )?;
-                    let orig_hash = crate::crypto::hash_range(src.as_ref(), 0, src.len()?, crate::crypto::HashAlg::Sha256, None)?;
                     f.flush_for_verify()?;
                     let back: SharedSource = Arc::new(crate::switch::ncz::NczSource::open(Arc::new(FileSource::open(f.temp_path())?))?);
-                    let h = crate::crypto::hash_range(back.as_ref(), 0, back.len()?, crate::crypto::HashAlg::Sha256, None)?;
-                    if h != orig_hash {
-                        return Err(Error::new(ErrorCode::VerificationFailed, "NCZ does not restore the original NCA"));
-                    }
+                    crate::copy::require_equal(src.as_ref(), back.as_ref(), "NCZ", job)?;
                 }
             } else {
                 let ncz = crate::switch::ncz::NczSource::open(src.clone())?;

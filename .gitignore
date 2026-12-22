@@ -6,4 +6,6 @@
 *.keys
 *.romux-tmp-*
 *.romux-part
+*.romux-part-*
+/mutants.out*
 *.xci

@@ -242,7 +242,7 @@ impl DataSource for ConcatSource {
                 idx += 1;
                 continue;
             }
-            let n = ((plen - rel) as usize).min(out.len());
+            let n = (plen - rel).min(out.len() as u64) as usize;
             part.read_exact_at(rel, &mut out[..n])?;
             out = &mut out[n..];
             offset += n as u64;
@@ -305,7 +305,7 @@ impl Read for SourceReader {
             return Ok(0);
         }
         if self.pos < self.buf_start || self.pos >= self.buf_start + self.buf_len as u64 {
-            let n = ((self.len - self.pos) as usize).min(self.buf.len());
+            let n = (self.len - self.pos).min(self.buf.len() as u64) as usize;
             self.source.read_exact_at(self.pos, &mut self.buf[..n]).map_err(|e| io::Error::other(e.to_string()))?;
             self.buf_start = self.pos;
             self.buf_len = n;

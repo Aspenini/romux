@@ -98,7 +98,7 @@ impl DataSource for WbfsDisc {
         while !out.is_empty() {
             let blk = (offset / ws) as usize;
             let within = offset % ws;
-            let n = ((ws - within) as usize).min(out.len());
+            let n = (ws - within).min(out.len() as u64) as usize;
             match self.table.get(blk).copied().unwrap_or(0) {
                 0 => out[..n].fill(0),
                 b => {

@@ -160,7 +160,8 @@ pub fn scan(dir: impl AsRef<Path>, opts: &ScanOptions, job: &JobContext) -> Resu
             }
         }
         if opts.hash && (opts.max_hash_size == 0 || size <= opts.max_hash_size) {
-            let h = crate::crypto::hash_range(src.as_ref(), 0, size, crate::crypto::HashAlg::Sha256, None)?;
+            let mut p = crate::ByteProgress::new(job, crate::Phase::Reading, Some(size));
+            let h = crate::crypto::hash_range(src.as_ref(), 0, size, crate::crypto::HashAlg::Sha256, Some(&mut p))?;
             entry.sha256 = Some(crate::hex(&h));
         }
         rep.files.push(entry);

@@ -127,7 +127,7 @@ impl DataSource for CookedSource {
         while !out.is_empty() {
             let s = offset / 2048;
             let within = offset % 2048;
-            let n = ((2048 - within) as usize).min(out.len());
+            let n = (2048 - within).min(out.len() as u64) as usize;
             self.inner.read_exact_at(s * self.sector_size + self.data_offset + within, &mut out[..n])?;
             out = &mut out[n..];
             offset += n as u64;

@@ -1,6 +1,6 @@
 //! ZArchive package reader and repack planning.
 
-use crate::disc::{ZAR, caps_for, collect_dir, zar};
+use crate::disc::{ZAR, caps_for, zar};
 use crate::{
     AtomicFile, CapabilitySet, CheckLevel, ClosurePlan, ContentNode, DataSource, EntryId, EntryIter, Error, FileSource, FormatId,
     JobContext, NodeTable, OpenContext, Operation, OperationReport, OutputGuarantee, OutputRecord, PackageInfo, PackageReader, PlanInput,
@@ -113,7 +113,7 @@ pub fn plan_repack_zar(dir: &Path, output: &Path, level: i32, policy: &crate::Io
         return Err(Error::invalid_arg(format!("{} is not a directory", dir.display())));
     }
     check_output_target(output, policy, &[])?;
-    let files = collect_dir(dir, &ResourceLimits::default())?;
+    let files = crate::copy::collect_dir(dir, &ResourceLimits::default())?;
     let mut plan = TransformPlan::new(Operation::Repack);
     for (_, p) in &files {
         plan.inputs.push(PlanInput::capture(p, "file", ZAR)?);
@@ -134,14 +134,19 @@ pub fn plan_repack_zar(dir: &Path, output: &Path, level: i32, policy: &crate::Io
             for (rel, p) in &files {
                 b.add_file(rel, Arc::new(FileSource::open(p)?))?;
             }
-            let mut f = AtomicFile::create(&plan.outputs[0].path, &job.io, &[])?;
+            let mut f = AtomicFile::create(&plan.outputs[0].path, &job.io, &plan.input_paths())?;
             b.write(&mut f, level, job)?;
             f.flush_for_verify()?;
             zar::finalize_hash(f.temp_path())?;
             let back = zar::ZArchive::open(Arc::new(FileSource::open(f.temp_path())?), &job.limits)?;
-            if !back.verify_integrity(job)? || back.entries.iter().filter(|e| !e.is_dir).count() != files.len() {
+            if !back.verify_integrity(job)? {
                 return Err(Error::new(crate::ErrorCode::VerificationFailed, "rebuilt ZArchive failed read-back verification"));
             }
+            drop(back);
+            let staged: crate::SharedSource = Arc::new(FileSource::open(f.temp_path())?);
+            let back = crate::Backend::open(&super::DiscBackend, ZAR, staged, &OpenContext { limits: job.limits, ..Default::default() })?;
+            crate::copy::require_same_tree(back.as_ref(), &files, job)?;
+            drop(back);
             let out = f.finish()?;
             let mut rep = OperationReport::new(Operation::Repack, plan.input_paths());
             rep.outputs.push(OutputRecord::from_path(&out, Some(ZAR), &plan.guarantees)?);

@@ -7,6 +7,7 @@ use romux::{
 use serde::Serialize;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -56,6 +57,17 @@ pub struct Printer {
 pub struct StderrProgress {
     enabled: bool,
     last: Mutex<Option<Instant>>,
+    /// Whether the cursor is still on an unfinished progress line.
+    open: AtomicBool,
+}
+
+impl StderrProgress {
+    /// Remove an unfinished progress line, so that a message does not end up behind it.
+    fn clear(&self) {
+        if self.open.swap(false, Ordering::Relaxed) {
+            eprint!("\r\x1b[2K");
+        }
+    }
 }
 
 impl ProgressSink for StderrProgress {
@@ -83,6 +95,7 @@ impl ProgressSink for StderrProgress {
         if done {
             let _ = writeln!(err);
         }
+        self.open.store(!done, Ordering::Relaxed);
         let _ = err.flush();
     }
 }
@@ -109,7 +122,13 @@ pub fn human_bytes(n: u64) -> String {
 impl Printer {
     pub fn new(json: bool, quiet: bool, verbose: bool, color: bool) -> Self {
         let enabled = !quiet && std::io::stderr().is_terminal();
-        Printer { json, quiet, verbose, color, progress: Arc::new(StderrProgress { enabled, last: Mutex::new(None) }) }
+        Printer {
+            json,
+            quiet,
+            verbose,
+            color,
+            progress: Arc::new(StderrProgress { enabled, last: Mutex::new(None), open: AtomicBool::new(false) }),
+        }
     }
 
     pub fn progress_sink(&self) -> Arc<dyn ProgressSink> {
@@ -130,6 +149,7 @@ impl Printer {
         if self.quiet {
             return;
         }
+        self.progress.clear();
         for x in w {
             eprintln!("{} {x}", self.paint("warning:", "33"));
         }
@@ -153,6 +173,7 @@ impl Printer {
             self.emit_json(&env);
             return;
         }
+        self.progress.clear();
         eprintln!("{} {e}", self.paint("error:", "31;1"));
         if let Some(s) = e.suggestion() {
             eprintln!("  {} {s}", self.paint("hint:", "36"));

@@ -155,11 +155,11 @@ pub fn hash_range(
     progress: Option<&mut ByteProgress<'_>>,
 ) -> Result<Vec<u8>> {
     let mut h = StreamHasher::new(alg);
-    let mut buf = vec![0u8; (1usize << 20).min(len.max(1) as usize)];
+    let mut buf = vec![0u8; len.clamp(1, 1 << 20) as usize];
     let mut done = 0u64;
     let mut progress = progress;
     while done < len {
-        let n = ((len - done) as usize).min(buf.len());
+        let n = (len - done).min(buf.len() as u64) as usize;
         source.read_exact_at(offset + done, &mut buf[..n])?;
         h.update(&buf[..n]);
         done += n as u64;

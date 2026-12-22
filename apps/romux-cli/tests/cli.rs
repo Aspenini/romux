@@ -359,3 +359,33 @@ fn switch_pack_nup_from_dump_folder() {
     let (code, _, _) = run(&["switch", "pack-nup", dump.to_str().unwrap(), "-o", out.to_str().unwrap(), "--title-id", "xyz"]);
     assert_ne!(code, 0);
 }
+
+#[test]
+fn extracting_in_place_never_replaces_the_input() {
+    let d = tempfile::tempdir().unwrap();
+    let tree = d.path().join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::write(tree.join("GAME.ISO"), b"a file with the name of its own disc").unwrap();
+    let iso = d.path().join("GAME.ISO");
+    let (code, _, err) = run(&["disc", "repack", tree.to_str().unwrap(), "-o", iso.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    let before = std::fs::read(&iso).unwrap();
+    let (code, out, _) = run(&["--json", "--overwrite", "extract", iso.to_str().unwrap(), "-o", d.path().to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert_eq!(json(&out)["diagnostics"][0]["code"], "conflicting_output");
+    assert_eq!(std::fs::read(&iso).unwrap(), before);
+    assert_eq!(files_in(d.path()), ["GAME.ISO", "tree"]);
+}
+
+#[test]
+fn impossible_sizes_are_rejected() {
+    let d = tempfile::tempdir().unwrap();
+    let iso = d.path().join("g.iso");
+    assert_eq!(run(&["disc", "repack", make_tree(d.path()).to_str().unwrap(), "-o", iso.to_str().unwrap()]).0, 0);
+    for size in ["99999999999T", "18446744073709551616", "-1", "1.5G", "G", ""] {
+        let (code, _, err) = run(&["--max-memory", size, "verify", iso.to_str().unwrap()]);
+        assert_ne!(code, 0, "{size:?} was accepted");
+        assert!(!err.contains("panicked"), "{size:?}: {err}");
+    }
+    assert_eq!(run(&["--max-memory", "64M", "verify", iso.to_str().unwrap()]).0, 0);
+}

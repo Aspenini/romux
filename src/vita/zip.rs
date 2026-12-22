@@ -252,7 +252,7 @@ impl<'a, W: Write + Seek> ZipWriter<'a, W> {
             let mut enc = flate2::write::DeflateEncoder::new(&mut *self.out, flate2::Compression::new(level.min(9)));
             let mut pos = 0u64;
             while pos < size {
-                let n = ((size - pos) as usize).min(buf.len());
+                let n = (size - pos).min(buf.len() as u64) as usize;
                 data.read_exact_at(pos, &mut buf[..n])?;
                 crc.update(&buf[..n]);
                 enc.write_all(&buf[..n])?;
@@ -271,7 +271,7 @@ impl<'a, W: Write + Seek> ZipWriter<'a, W> {
             crc = crc32fast::Hasher::new();
             let mut pos = 0u64;
             while pos < size {
-                let n = ((size - pos) as usize).min(buf.len());
+                let n = (size - pos).min(buf.len() as u64) as usize;
                 data.read_exact_at(pos, &mut buf[..n])?;
                 crc.update(&buf[..n]);
                 self.out.write_all(&buf[..n])?;

@@ -1782,7 +1782,7 @@ impl DataWriter<'_> {
             // Read a batch of chunks.
             let mut chunks: Vec<Vec<u8>> = Vec::new();
             while chunks.len() < batch && pos < f.size {
-                let n = ((f.size - pos) as usize).min(chunk);
+                let n = (f.size - pos).min(chunk as u64) as usize;
                 let mut buf = vec![0u8; n];
                 f.source.read_exact_at(pos, &mut buf)?;
                 sha.update(&buf);

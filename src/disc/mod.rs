@@ -892,7 +892,15 @@ fn plan_conversion(req: ConvertRequest) -> Result<Box<dyn PlannedOperation>> {
             }
             let mut plan = plan_base(&req, op, &edge, "cue sheet + bin")?;
             let bin = req.output.with_extension("bin");
-            check_output_target(&bin, &crate::IoPolicy::default(), &plan.input_paths()).ok();
+            if req.output.extension().is_some_and(|e| e.eq_ignore_ascii_case("bin")) {
+                return Err(Error::invalid_arg("the output names the cue sheet; its track data is written next to it as .bin")
+                    .with_suggestion("name the output with a .cue extension"));
+            }
+            let policy = crate::IoPolicy { overwrite: req.option("overwrite") == Some("true"), ..Default::default() };
+            check_output_target(&bin, &policy, &plan.input_paths())?;
+            if r.chd.tracks.windows(2).any(|w| w[0].mode.sector_size() != w[1].mode.sector_size()) {
+                return Err(Error::unsupported("mixed sector sizes cannot share a single BIN file"));
+            }
             plan.outputs.push(PlanOutput {
                 path: bin,
                 format: Some(BIN),
@@ -976,6 +984,7 @@ fn write_chd_file(input: chd::writer::ChdInput, out: &Path, plan: &TransformPlan
 fn chd_to_cue(chd: &Arc<ChdFile>, cue_path: &Path, bin_path: &Path, plan: &TransformPlan, job: &JobContext) -> Result<OperationReport> {
     let bin_name = bin_path.file_name().and_then(|s| s.to_str()).ok_or_else(|| Error::invalid_arg("bad output name"))?.to_string();
     let mut bin = AtomicFile::create(bin_path, &job.io, &plan.input_paths())?;
+    let mut cuef = AtomicFile::create(cue_path, &job.io, &plan.input_paths())?;
     let mut sheet = CueSheet::default();
     sheet.files.push(cue::CueFile { name: bin_name, kind: "BINARY".into() });
     let total: u64 = chd.tracks.iter().map(|t| t.frames * t.mode.sector_size()).sum();
@@ -1008,12 +1017,20 @@ fn chd_to_cue(chd: &Arc<ChdFile>, cue_path: &Path, bin_path: &Path, plan: &Trans
         frame_pos += t.frames;
         byte_pos += t.frames * ss;
     }
-    if chd.tracks.iter().any(|t| t.mode.sector_size() != chd.tracks[0].mode.sector_size()) {
-        return Err(Error::unsupported("mixed sector sizes cannot share a single BIN file"));
-    }
-    let bin_out = bin.finish()?;
-    let mut cuef = AtomicFile::create(cue_path, &job.io, &plan.input_paths())?;
     std::io::Write::write_all(&mut cuef, sheet.render().as_bytes())?;
+    // Re-read the staged tracks: a cue/bin pair carries no checksum of its own.
+    bin.flush_for_verify()?;
+    let staged: SharedSource = Arc::new(FileSource::open(bin.temp_path())?);
+    let mut at = 0u64;
+    for t in &chd.tracks {
+        let len = t.frames * t.mode.sector_size();
+        let part = crate::SubSource::new(staged.clone(), at, len)?;
+        crate::copy::require_equal(&ChdTrackSource::new(chd.clone(), t), &part, &format!("track {}", t.number), job)?;
+        at += len;
+    }
+    drop(staged);
+    // Both files are complete before either appears.
+    let bin_out = bin.finish()?;
     let cue_out = cuef.finish()?;
     let mut rep = OperationReport::new(plan.operation, plan.input_paths());
     rep.outputs.push(OutputRecord::from_path(&cue_out, Some(CUE), &plan.guarantees)?);
@@ -1027,7 +1044,7 @@ pub fn plan_repack_iso(dir: &Path, output: &Path, volume_id: &str, policy: &crat
         return Err(Error::invalid_arg(format!("{} is not a directory", dir.display())));
     }
     check_output_target(output, policy, &[])?;
-    let files = collect_dir(dir, &ResourceLimits::default())?;
+    let files = crate::copy::collect_dir(dir, &ResourceLimits::default())?;
     let mut plan = TransformPlan::new(Operation::Repack);
     for (_, p) in &files {
         plan.inputs.push(PlanInput::capture(p, "file", ISO9660)?);
@@ -1050,50 +1067,19 @@ pub fn plan_repack_iso(dir: &Path, output: &Path, volume_id: &str, policy: &crat
             for (rel, p) in &files {
                 b.add_file(rel, Arc::new(FileSource::open(p)?))?;
             }
-            let mut f = AtomicFile::create(&plan.outputs[0].path, &job.io, &[])?;
+            let mut f = AtomicFile::create(&plan.outputs[0].path, &job.io, &plan.input_paths())?;
             b.write(&mut f, job)?;
             f.flush_for_verify()?;
             let check: SharedSource = Arc::new(FileSource::open(f.temp_path())?);
-            let fs = IsoFs::open(check, &job.limits)?;
-            if fs.entries().iter().filter(|e| !e.is_dir).count() != files.len() {
-                return Err(Error::integrity("rebuilt ISO does not list every input file"));
-            }
+            let back = DiscBackend.open(ISO9660, check, &OpenContext { limits: job.limits, ..Default::default() })?;
+            crate::copy::require_same_tree(back.as_ref(), &files, job)?;
+            drop(back);
             let out = f.finish()?;
             let mut rep = OperationReport::new(Operation::Repack, plan.input_paths());
             rep.outputs.push(OutputRecord::from_path(&out, Some(ISO9660), &plan.guarantees)?);
             Ok(rep)
         }),
     ))
-}
-
-/// Recursively collect regular files under `dir` as (relative path, absolute path), rejecting symlinks.
-pub(crate) fn collect_dir(dir: &Path, limits: &ResourceLimits) -> Result<Vec<(String, PathBuf)>> {
-    let mut out = Vec::new();
-    let mut stack = vec![(dir.to_path_buf(), String::new(), 0u32)];
-    while let Some((d, rel, depth)) = stack.pop() {
-        if depth > limits.max_depth {
-            return Err(Error::limit("directory nesting exceeds limit"));
-        }
-        let mut items: Vec<_> = std::fs::read_dir(&d)?.collect::<std::io::Result<Vec<_>>>()?;
-        items.sort_by_key(|e| e.file_name());
-        for e in items {
-            let ft = e.file_type()?;
-            let name = e.file_name().to_string_lossy().into_owned();
-            let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_symlink() {
-                return Err(Error::unsafe_path(format!("symlink {r} is not followed")));
-            } else if ft.is_dir() {
-                stack.push((e.path(), r, depth + 1));
-            } else if ft.is_file() {
-                out.push((r, e.path()));
-            }
-            if out.len() as u64 > limits.max_entries {
-                return Err(Error::limit("too many files"));
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
 }
 
 #[cfg(test)]

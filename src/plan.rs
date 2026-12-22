@@ -207,3 +207,43 @@ impl OperationReport {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An input edited after planning is refused even if its size and time look the same.
+    #[test]
+    fn inputs_changed_after_planning_are_noticed() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("in.bin");
+        let format = crate::format::FormatId("test.bin");
+        for len in [1usize, 1000, 64 * 1024, 64 * 1024 + 1, 200_000] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            std::fs::write(&p, &data).unwrap();
+            let input = PlanInput::capture(&p, "source", format).unwrap();
+            let time = std::fs::metadata(&p).unwrap().modified().unwrap();
+            let put = |bytes: &[u8], time| {
+                std::fs::write(&p, bytes).unwrap();
+                std::fs::File::options().write(true).open(&p).unwrap().set_modified(time).unwrap();
+            };
+            put(&data, time);
+            input.revalidate().unwrap();
+            for at in [0, len / 2, len - 1] {
+                // The fingerprint covers the first and last 64 KiB.
+                if at < 64 * 1024 || at >= len - 64 * 1024 {
+                    let mut changed = data.clone();
+                    changed[at] ^= 0x10;
+                    put(&changed, time);
+                    assert!(input.revalidate().is_err(), "length {len}, byte {at}");
+                }
+            }
+            let mut longer = data.clone();
+            longer.push(0);
+            put(&longer, time);
+            assert!(input.revalidate().is_err(), "a longer file");
+            put(&data, time + std::time::Duration::from_secs(5));
+            assert!(input.revalidate().is_err(), "a newer file");
+        }
+    }
+}

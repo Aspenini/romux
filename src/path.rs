@@ -99,4 +99,12 @@ mod tests {
         }
         assert_eq!(sanitize_components("a/./b\\c", 255).unwrap(), vec!["a", "b", "c"]);
     }
+
+    #[test]
+    fn length_limit_and_normalisation_are_exact() {
+        assert!(sanitize_components(&"x".repeat(255), 255).is_ok());
+        assert!(sanitize_components(&format!("a/{}", "x".repeat(256)), 255).is_err());
+        assert_eq!(normalize_logical("/a//./b\\c/"), "a/b/c");
+        assert_eq!(normalize_logical("../a"), "../a");
+    }
 }

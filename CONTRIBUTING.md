@@ -41,6 +41,10 @@ cargo test --workspace --all-features
 cargo doc --workspace --no-deps
 ```
 
+Rust code must not use `unsafe` (`unsafe_code = "forbid"` is set workspace-wide). Every
+third-party dependency is reviewed for license compatibility (MIT/Apache-2.0) and for its
+use of `unsafe`.
+
 ## The safety suite
 
 Romux handles files that people may not be able to replace, so `tests/safety` checks every
@@ -81,11 +85,7 @@ node --test web/tests/*.test.mjs   # Node 24, and Python 3 to check ZIP files
 ```
 
 `export_fixtures` needs `target/web-fixtures` not to exist yet. A push to `master` publishes
-the site once all checks pass.
-
-Rust code must not use `unsafe` (`unsafe_code = "forbid"` is set workspace-wide). Every
-third-party dependency is reviewed for license compatibility (MIT/Apache-2.0) and for its
-use of `unsafe`.
+the site. Nothing is tested on GitHub, so run the checks before pushing.
 
 ## License
 

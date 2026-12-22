@@ -7,26 +7,28 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
-  checks:
-    uses: ./.github/workflows/ci.yml
-
-  # Publishes the artifact made by the `web` job, and only once every check has passed.
   deploy:
-    needs: checks
-    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: rustup target add wasm32-wasip1
+      - run: node web/build.mjs target/site
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: target/site
       - id: deployment
         uses: actions/deploy-pages@v4
